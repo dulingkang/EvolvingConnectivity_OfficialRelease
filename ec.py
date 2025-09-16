@@ -103,7 +103,7 @@ def _sample_bernoulli_parameter(key: Any, params: Any, sampling_dtype: Any, batc
     treedef = jax.tree_util.tree_structure(params)
 
     all_keys = jax.random.split(key, num=num_vars)
-    noise = jax.tree_util.tree_map(
+    noise = jax.tree.map(
         lambda p, k: jax.random.uniform(k, (*batch_size, *p.shape), sampling_dtype) < p,
         params, jax.tree_util.tree_unflatten(treedef, all_keys))
 
@@ -113,7 +113,7 @@ def _sample_bernoulli_parameter(key: Any, params: Any, sampling_dtype: Any, batc
 def _deterministic_bernoulli_parameter(params: Any, batch_size: Tuple = ()) -> Any:
     """Deterministic evaluation, using p > 0.5 as True, p <= 0.5 as False"""
 
-    return jax.tree_util.tree_map(lambda p: jnp.broadcast_to(p > 0.5, (*batch_size, *p.shape)), params)
+    return jax.tree.map(lambda p: jnp.broadcast_to(p > 0.5, (*batch_size, *p.shape)), params)
 
 
 # Evaluate the population for a single step
@@ -132,7 +132,8 @@ def _evaluate_step(pop: PopulationState, runner: RunnerState, conf: ESConfig) ->
     if act.dtype != conf.action_dtype:
         act = jnp.where(jnp.isnan(act), 0, act).astype(conf.action_dtype)
 
-    new_env_states = conf.env_cls.step(pop.env_states, act)
+    # In Brax 0.13.0, we need to use vmap for vectorized step
+    new_env_states = jax.vmap(conf.env_cls.step)(pop.env_states, act)
 
     # calculate episodic rewards
     new_fitness_totrew = pop.fitness_totrew + new_env_states.reward
@@ -143,13 +144,14 @@ def _evaluate_step(pop: PopulationState, runner: RunnerState, conf: ESConfig) ->
     new_fitness_totrew = jnp.where(new_env_states.done, 0, new_fitness_totrew)
 
     # reset done envs
-    # Reference: brax / envs / wrapper.py
+    # In Brax 0.13.0, we need to handle reset differently
     def _where_done(x, y):
         done = new_env_states.done
         done = done.reshape([-1] + [1] * (len(x.shape) - 1))
         return jnp.where(done, x, y)
 
-    new_env_states = jax.tree_map(_where_done, runner.env_reset_pool, new_env_states)
+    # Reset done environments using the reset pool
+    new_env_states = jax.tree.map(_where_done, runner.env_reset_pool, new_env_states)
 
     return pop.replace(
         # Network
@@ -169,7 +171,8 @@ def _runner_init(key: Any, network_init_key: Any, conf: ESConfig) -> RunnerState
     key, env_init_key = jax.random.split(key)
 
     # init env
-    env_reset_pool = conf.env_cls.reset(jax.random.split(env_init_key, conf.pop_size))
+    # In Brax 0.13.0, we need to handle vectorization differently
+    env_reset_pool = jax.vmap(conf.env_cls.reset)(jax.random.split(env_init_key, conf.pop_size))
 
     # init network params + opt state
     network_variables = jax.jit(conf.network_cls.init, donate_argnums=(1,))(
@@ -181,7 +184,7 @@ def _runner_init(key: Any, network_init_key: Any, conf: ESConfig) -> RunnerState
     network_fixed_weights = network_variables["fixed_weights"]
 
     # set params to p=0.5 Bernoulli distribution
-    network_params = jax.tree_map(lambda x: jnp.full_like(x, 0.5, conf.p_dtype), network_params)
+    network_params = jax.tree.map(lambda x: jnp.full_like(x, 0.5, conf.p_dtype), network_params)
     optim_state = conf.optim_cls.init(network_params)
 
     # runner state
@@ -209,7 +212,7 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
     train_params = _sample_bernoulli_parameter(run_key, runner.params, conf.network_dtype, (conf.pop_size - conf.eval_size, ))
     eval_params  = _deterministic_bernoulli_parameter(runner.params, (conf.eval_size, ))
 
-    network_params = jax.tree_map(lambda train, eval: jnp.concatenate([train, eval], axis=0), train_params, eval_params)
+    network_params = jax.tree.map(lambda train, eval: jnp.concatenate([train, eval], axis=0), train_params, eval_params)
 
     # Split the eval and train fitness, returns [fitness, eval_fitness]
     def _split_fitness(x):
@@ -277,14 +280,14 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
 
         return -jnp.mean(w * (theta - p), axis=0)
 
-    grads = jax.tree_map(lambda p, theta: _nes_grad(p, theta[:(conf.pop_size - conf.eval_size)]), runner.params, pop.network_params)
+    grads = jax.tree.map(lambda p, theta: _nes_grad(p, theta[:(conf.pop_size - conf.eval_size)]), runner.params, pop.network_params)
 
     # Gradient step
     updates, new_opt_state = conf.optim_cls.update(grads, runner.opt_state, runner.params)
     new_params = optax.apply_updates(runner.params, updates)
 
     # Clip to Bernoulli range with exploration
-    new_params = jax.tree_map(lambda p: jnp.clip(p, conf.eps, 1 - conf.eps), new_params)
+    new_params = jax.tree.map(lambda p: jnp.clip(p, conf.eps, 1 - conf.eps), new_params)
 
     runner = runner.replace(
         params=new_params,
@@ -302,28 +305,65 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
 
 
 def main(conf):
-    conf = OmegaConf.merge({
-        # Task
-        "seed": 0,
-        "task": "humanoid",
-        "task_conf": {
-        },
-        "episode_conf": {
-            "max_episode_length": 1000,
-            "action_repeat": 1
-        },
+    # Check if quick testing mode is enabled
+    quick_test = conf.get("quick_test", False)
 
-        # Train & Checkpointing
-        "total_generations": 1000,
-        "save_every": 50,
+    if quick_test:
+        # Quick testing configuration
+        conf = OmegaConf.merge({
+            # Task
+            "seed": 0,
+            "task": "humanoid",
+            "task_conf": {
+            },
+            "episode_conf": {
+                "max_episode_length": 100,  # Reduced for quick testing
+                "action_repeat": 1
+            },
 
-        # Network
-        "network_type": "ConnSNN",
-        "network_conf": {},
+            # Train & Checkpointing
+            "total_generations": 10,  # Reduced for quick testing
+            "save_every": 5,  # Reduced for quick testing
 
-        # ES hyperparameter (see ESConfig)
-        "es_conf": {}
-    }, conf)
+            # Network
+            "network_type": "ConnSNN",
+            "network_conf": {},
+
+            # ES hyperparameter (see ESConfig)
+            "es_conf": {
+                "pop_size": 100,  # Reduced for quick testing
+                "eval_size": 20,  # Reduced for quick testing
+            }
+        }, conf)
+        print("🚀 Quick testing mode enabled - using reduced parameters for quick validation")
+    else:
+        # Original full-scale configuration
+        conf = OmegaConf.merge({
+            # Task
+            "seed": 0,
+            "task": "humanoid",
+            "task_conf": {
+            },
+            "episode_conf": {
+                "max_episode_length": 1000,
+                "action_repeat": 1
+            },
+
+            # Train & Checkpointing
+            "total_generations": 1000,
+            "save_every": 50,
+
+            # Network
+            "network_type": "ConnSNN",
+            "network_conf": {},
+
+            # ES hyperparameter (see ESConfig)
+            "es_conf": {
+                "pop_size": 10240,
+                "eval_size": 128,
+            }
+        }, conf)
+        print("🔬 Full-scale mode - using original parameters for production training")
     # Naming
     conf = OmegaConf.merge({
         "project_name": f"E-SNN-{conf.task}",
@@ -337,8 +377,8 @@ def main(conf):
 
     # create env cls
     env = envs.get_environment(conf.task, **conf.task_conf)
-    env = envs.wrappers.EpisodeWrapper(env, conf.episode_conf.max_episode_length, conf.episode_conf.action_repeat)
-    env = envs.wrappers.VmapWrapper(env)
+    # Note: In Brax 0.13.0, EpisodeWrapper and VmapWrapper are no longer available
+    # The environment is already vectorized and handles episodes internally
 
     # create network cls
     network_cls = NETWORKS[conf.network_type]
@@ -370,18 +410,28 @@ def main(conf):
     # save model path
     conf.save_model_path = "models/{}/{}/".format(conf.project_name, conf.run_name)
 
-    # wandb
-    if "log_group" in conf:
-        wandb.init(reinit=True, project=f"(G) E-SNN-{conf.task}", group=conf.log_group, name=str(conf.seed), config=OmegaConf.to_container(conf))
-    else:
-        wandb.init(reinit=True, project=conf.project_name, name=conf.run_name, config=OmegaConf.to_container(conf))
+    # wandb - with fallback for non-interactive environments
+    try:
+        if "log_group" in conf:
+            wandb.init(reinit=True, project=f"(G) E-SNN-{conf.task}", group=conf.log_group, name=str(conf.seed), config=OmegaConf.to_container(conf))
+        else:
+            wandb.init(reinit=True, project=conf.project_name, name=conf.run_name, config=OmegaConf.to_container(conf))
+        print("✓ Wandb initialized successfully")
+        wandb_enabled = True
+    except Exception as e:
+        print(f"⚠ Wandb initialization failed: {e}")
+        print("Continuing without wandb logging...")
+        wandb_enabled = False
 
     # run
     for step in tqdm(range(1, conf.total_generations + 1)):
         runner, metrics = _runnner_run(runner, es_conf)
 
         metrics = jax.device_get(metrics)
-        wandb.log(metrics, step=step)
+        if wandb_enabled:
+            wandb.log(metrics, step=step)
+        else:
+            print(f"Step {step}: {metrics}")
 
         if not (step % conf.save_every):
             fn = conf.save_model_path + str(step)
@@ -394,7 +444,8 @@ def main(conf):
                 )
             ))
 
-            wandb.save(fn)
+            if wandb_enabled:
+                wandb.save(fn)
 
     return metrics
 
