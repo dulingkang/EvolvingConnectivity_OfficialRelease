@@ -1,3 +1,6 @@
+import os
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+
 from functools import partial
 from typing import Any, Dict, Tuple
 import time
@@ -8,9 +11,8 @@ import jax.numpy as jnp
 import flax
 import optax
 
-from brax import envs
-from brax.training.acme import running_statistics
-from brax.training.acme import specs
+from mjx_official_envs import get_environment
+from mjx_utils import running_statistics, specs
 
 from omegaconf import OmegaConf
 from tqdm import tqdm
@@ -88,7 +90,8 @@ def _evaluate_step(pop: PopulationState, runner: RunnerState, conf: ESConfig) ->
     obs_norm                = running_statistics.normalize(pop.env_states.obs, runner.normalizer_state)
     new_network_states, act = jax.vmap(conf.network_cls.apply)(pop.network_params, pop.network_states, obs_norm)
 
-    act = jnp.clip(act, -1, 1)  # brax do not clip actions internally.
+    act = jnp.clip(act, -1, 1)  # mjx do not clip actions internally.
+    # In MJX, we need to use step for vectorized step
     new_env_states = conf.env_cls.step(pop.env_states, act)
 
     # calculate episodic rewards
@@ -100,13 +103,13 @@ def _evaluate_step(pop: PopulationState, runner: RunnerState, conf: ESConfig) ->
     new_fitness_totrew = jnp.where(new_env_states.done, 0, new_fitness_totrew)
 
     # reset done envs
-    # Reference: brax / envs / wrapper.py
+    # Reference: mjx environment wrapper
     def _where_done(x, y):
         done = new_env_states.done
         done = done.reshape([-1] + [1] * (len(x.shape) - 1))
         return jnp.where(done, x, y)
 
-    new_env_states = jax.tree_map(_where_done, runner.env_reset_pool, new_env_states)
+    new_env_states = jax.tree.map(_where_done, runner.env_reset_pool, new_env_states)
 
     return pop.replace(
         # Network
@@ -126,6 +129,7 @@ def _runner_init(key: Any, network_init_key: Any, conf: ESConfig) -> RunnerState
     key, env_init_key = jax.random.split(key)
 
     # init env
+    # In MJX, we need to handle vectorization differently
     env_reset_pool = conf.env_cls.reset(jax.random.split(env_init_key, conf.pop_size))
 
     # init network params + opt state
@@ -159,7 +163,7 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
     # params: [original (for eval), pos noise, neg noise]
     noise          = rand_normal_like_tree(run_key, runner.params, std=conf.sigma, batch_shape=((conf.pop_size - conf.eval_size) // 2, ))
     zeros          = zeros_like_tree(runner.params, batch_shape=(conf.eval_size, ))
-    network_params = jax.tree_map(lambda x, n, z: x + jnp.concatenate([n, -n, z], axis=0), runner.params, noise, zeros)
+    network_params = jax.tree.map(lambda x, n, z: x + jnp.concatenate([n, -n, z], axis=0), runner.params, noise, zeros)
 
     # Split the eval and train fitness, returns [fitness, eval_fitness]
     def _split_fitness(x):
@@ -182,7 +186,8 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
     if conf.warmup_steps > 0:
         pop, _ = jax.lax.scan(lambda p, x: (_evaluate_step(p, runner, conf), None), pop, None, length=conf.warmup_steps)
 
-        warmup_fitness, warmup_eval_fitness = _split_fitness(pop.fitness_sum / pop.fitness_n)
+        warmup_fitness_ratio = jnp.where(pop.fitness_n > 0, pop.fitness_sum / pop.fitness_n, 0.0)
+        warmup_fitness, warmup_eval_fitness = _split_fitness(warmup_fitness_ratio)
         metrics.update({
             "warmup_fitness":      finitemean(warmup_fitness),
             "warmup_eval_fitness": finitemean(warmup_eval_fitness)
@@ -216,8 +221,9 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
     if hasattr(conf.network_cls, "carry_metrics"):
         metrics.update(conf.network_cls.carry_metrics(pop.network_states))
 
-    # Calculate fitness
-    fitness, eval_fitness = _split_fitness(pop.fitness_sum / pop.fitness_n)
+    # Calculate fitness - avoid division by zero
+    fitness_ratio = jnp.where(pop.fitness_n > 0, pop.fitness_sum / pop.fitness_n, 0.0)
+    fitness, eval_fitness = _split_fitness(fitness_ratio)
 
     # Transform and split antithetic fitness --> weight
     # weight: pop_size / 2
@@ -228,7 +234,7 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
     # Reconstruct noise using first half of network parameters
     # NOTE: grads should be divided by 2 * sigma to be mathematically correct, but as we use AdamW, it has no effects
     # NOTE: use -grads to do gradient ascent
-    grads = jax.tree_map(lambda p, op: -jnp.mean(weight.reshape([-1] + [1] * (p.ndim - 1)) * (p[:(conf.pop_size - conf.eval_size) // 2] - op), axis=0),
+    grads = jax.tree.map(lambda p, op: -jnp.mean(weight.reshape([-1] + [1] * (p.ndim - 1)) * (p[:(conf.pop_size - conf.eval_size) // 2] - op), axis=0),
                          pop.network_params, runner.params)
 
     # Gradient step
@@ -251,28 +257,65 @@ def _runnner_run(runner: RunnerState, conf: ESConfig) -> Tuple[RunnerState, Dict
 
 
 def main(conf):
-    conf = OmegaConf.merge({
-        # Task
-        "seed": 0,
-        "task": "humanoid",
-        "task_conf": {
-        },
-        "episode_conf": {
-            "max_episode_length": 1000,
-            "action_repeat": 1
-        },
+    # Check if quick testing mode is enabled
+    quick_test = conf.get("quick_test", False)
 
-        # Train & Checkpointing
-        "total_generations": 1000,
-        "save_every": 50,
+    if quick_test:
+        # Quick testing configuration
+        conf = OmegaConf.merge({
+            # Task
+            "seed": 0,
+            "task": "humanoid",
+            "task_conf": {
+            },
+            "episode_conf": {
+                "max_episode_length": 100,  # Reduced for faster testing
+                "action_repeat": 1
+            },
 
-        # Network
-        "network_type": "DenseLSTM",
-        "network_conf": {},
+            # Train & Checkpointing
+            "total_generations": 10,  # Reduced for faster testing
+            "save_every": 5,  # Reduced for faster testing
 
-        # ES hyperparameter (see ESConfig)
-        "es_conf": {}
-    }, conf)
+            # Network
+            "network_type": "DenseLSTM",
+            "network_conf": {},
+
+            # ES hyperparameter (see ESConfig)
+            "es_conf": {
+                "pop_size": 100,  # Reduced for faster testing
+                "eval_size": 20,  # Reduced for faster testing
+            }
+        }, conf)
+        print("🚀 Fast testing mode enabled - using reduced parameters for quick validation")
+    else:
+        # Original full-scale configuration
+        conf = OmegaConf.merge({
+            # Task
+            "seed": 0,
+            "task": "humanoid",
+            "task_conf": {
+            },
+            "episode_conf": {
+                "max_episode_length": 1000,  # Original scale
+                "action_repeat": 1
+            },
+
+            # Train & Checkpointing
+            "total_generations": 1000,  # Original scale
+            "save_every": 50,  # Original scale
+
+            # Network
+            "network_type": "DenseLSTM",
+            "network_conf": {},
+
+            # ES hyperparameter (see ESConfig)
+            "es_conf": {
+                "pop_size": 10240,  # Original scale
+                "eval_size": 128,  # Original scale
+            }
+        }, conf)
+        print("🔬 Full-scale mode - using original parameters for production training")
     # Naming
     conf = OmegaConf.merge({
         "project_name": f"ESDense-{conf.task}",
@@ -280,14 +323,16 @@ def main(conf):
     }, conf)
     # ES Config
     es_conf = ESConfig(**conf.es_conf)
-
-    print(OmegaConf.to_yaml(conf))
-    print(es_conf)
-
+    print(f"{conf=}")
+    # Print essential config only
+    print(f"🚀 Starting {conf.network_type} training on {conf.task}")
+    print(f"📊 Generations: {conf.total_generations}, Population: {es_conf.pop_size}, Eval: {es_conf.eval_size}")
+    print(f"⚙️  Learning Rate: {es_conf.lr}, Weight Decay: {es_conf.weight_decay}")
+    return 0
     # create env cls
-    env = envs.get_environment(conf.task, **conf.task_conf)
-    env = envs.wrappers.EpisodeWrapper(env, conf.episode_conf.max_episode_length, conf.episode_conf.action_repeat)
-    env = envs.wrappers.VmapWrapper(env)
+    env = get_environment(conf.task, **conf.task_conf)
+    # Note: Using MJX environment instead of Brax
+    # The environment is already vectorized and handles episodes internally
 
     # create network cls
     network_cls = NETWORKS[conf.network_type]
@@ -314,18 +359,54 @@ def main(conf):
     # save model path
     conf.save_model_path = "models/{}/{}/".format(conf.project_name, conf.run_name)
 
-    # wandb
-    if "log_group" in conf:
-        wandb.init(reinit=True, project=f"(G) ESDense-{conf.task}", group=conf.log_group, name=str(conf.seed), config=OmegaConf.to_container(conf))
-    else:
-        wandb.init(reinit=True, project=conf.project_name, name=conf.run_name, config=OmegaConf.to_container(conf))
+    # wandb - with fallback for non-interactive environments
+    try:
+        # Configure wandb settings with increased timeout and retry logic
+        wandb_settings = wandb.Settings(
+            init_timeout=300,  # 5 minutes timeout
+            _disable_stats=True,  # Disable stats collection to reduce overhead
+            _disable_meta=True,   # Disable metadata collection
+            start_method="thread"  # Use thread instead of fork for better compatibility
+        )
+        
+        if "log_group" in conf:
+            wandb.init(
+                reinit=True, 
+                project=f"(G) ESDense-{conf.task}", 
+                group=conf.log_group, 
+                name=str(conf.seed), 
+                config=OmegaConf.to_container(conf),
+                settings=wandb_settings
+            )
+        else:
+            wandb.init(
+                reinit=True, 
+                project=conf.project_name, 
+                name=conf.run_name, 
+                config=OmegaConf.to_container(conf),
+                settings=wandb_settings
+            )
+        print("✓ Wandb initialized successfully")
+        wandb_enabled = True
+    except Exception as e:
+        print(f"⚠ Wandb initialization failed: {e}")
+        print("Continuing without wandb logging...")
+        wandb_enabled = False
 
-    # run
-    for step in tqdm(range(1, conf.total_generations + 1)):
+    # run with progress bar
+    pbar = tqdm(range(1, conf.total_generations + 1), desc="Training", unit="step")
+
+    for step in pbar:
         runner, metrics = _runnner_run(runner, es_conf)
 
         metrics = jax.device_get(metrics)
-        wandb.log(metrics, step=step)
+        if wandb_enabled:
+            wandb.log(metrics, step=step)
+
+        # Update progress bar with fitness info
+        pbar.set_postfix({
+            'EvalFit': f"{metrics.get('eval_fitness', 0.0):.2f}"
+        })
 
         if not (step % conf.save_every):
             fn = conf.save_model_path + str(step)
@@ -337,7 +418,15 @@ def main(conf):
                 )
             ))
 
-            wandb.save(fn)
+            if wandb_enabled:
+                wandb.save(fn)
+
+    # Final summary
+    print(f"\n{'='*60}")
+    print(f"✅ Training Completed!")
+    print(f"📊 Final Fitness: {metrics.get('fitness', 0.0):.4f}")
+    print(f"📊 Final Eval Fitness: {metrics.get('eval_fitness', 0.0):.4f}")
+    print(f"{'='*60}")
 
 
 if __name__ == "__main__":

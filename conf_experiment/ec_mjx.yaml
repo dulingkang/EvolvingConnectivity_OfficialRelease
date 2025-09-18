@@ -7,23 +7,25 @@ launch:
   # cold start period (per process)
   cold_start_seconds: 3
 
-  filename: es_dense
+  filename: ec
   method: main
 
+  # Environment variables for MJX
+  env:
+    TF_CPP_MIN_LOG_LEVEL: 3
+    JAX_ENABLE_X64: false
+    JAX_DISABLE_JIT: false
+
 experiment_sets:
-  "DenseSNN sigma0.3":
-    network_type: DenseSNN
+  "SNN 256":
+    network_type: ConnSNN
     network_conf:
       num_neurons: 256
 
     es_conf:
-      lr: 0.15
-      sigma: 0.3
+      lr: 0.1
+      weight_decay: 1e-6
 
 tasks:
-  # Classic locomotion tasks
-  - task: hopper
-  - task: walker2d
-
-  # Humanoid tasks
+  # Humanoid tasks (MJX supported)
   - task: humanoid

@@ -6,14 +6,12 @@ import flax.linen as nn
 
 class DenseLSTM(nn.Module):
     out_dims: int
-
     hidden_dims: int = 128
 
     @nn.compact
     def __call__(self, carry, input):
-        new_carry, output = nn.OptimizedLSTMCell()(carry, input)
-        output            = nn.Dense(self.out_dims)(output)
-
+        new_carry, output = nn.OptimizedLSTMCell(features=self.hidden_dims)(carry, input)
+        output = nn.Dense(self.out_dims)(output)
         return new_carry, output
 
     def initial_carry(self, key, batch_size):

@@ -1,6 +1,6 @@
 flax
 optax
-brax<0.9
+mujoco-mjx
 wandb
 optuna
 tqdm

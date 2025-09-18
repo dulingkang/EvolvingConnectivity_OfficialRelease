@@ -53,9 +53,13 @@ def worker_(env, import_name, method, conf_list):
         setproctitle(name)
 
         # info
-        tqdm.write("-- {} running --".format(name))
+        tqdm.write("=" * 80)
+        tqdm.write(f"🔥 EXPERIMENT: {name}")
+        tqdm.write(f"🌐 NETWORK TYPE: {conf.get('network_type', 'Unknown')}")
+        tqdm.write(f"📁 CONFIG FILE: {conf.get('_config_file', 'Unknown')}")
+        tqdm.write("=" * 80)
         tqdm.write(OmegaConf.to_yaml(conf))
-        tqdm.write("-------------")
+        tqdm.write("=" * 80)
 
         # begin process
         m(conf)
@@ -135,7 +139,6 @@ def main():
             OmegaConf.load(conf.include),
             conf
         )
-
     launch_experiments(conf)
 
 

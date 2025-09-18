@@ -10,22 +10,31 @@ launch:
   filename: es_dense
   method: main
 
+  # Environment variables for MJX
+  env:
+    TF_CPP_MIN_LOG_LEVEL: 3
+    JAX_ENABLE_X64: false
+    JAX_DISABLE_JIT: false
+
 experiment_sets:
   "GRU":
     network_type: DenseGRU
     network_conf:
       hidden_dims: 256
 
+    es_conf:
+      lr: 0.01
+      weight_decay: 0.1
+
   "LSTM":
     network_type: DenseLSTM
     network_conf:
       hidden_dims: 128
 
+    es_conf:
+      lr: 0.01
+      weight_decay: 0.1
 
 tasks:
-  # Classic locomotion tasks
-  - task: hopper
-  - task: walker2d
-
-  # Humanoid tasks
+  # Humanoid tasks (MJX supported)
   - task: humanoid

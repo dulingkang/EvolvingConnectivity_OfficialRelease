@@ -28,7 +28,7 @@ def finitemean(x, axis=None):
 
 def zeros_like_tree(tree: Any, batch_shape: Tuple = ()):
     """Returns a pytree containing zeros with identical shape as `tree`"""
-    return jax.tree_map(lambda x: jnp.zeros_like(x, shape=(*batch_shape, *x.shape)), tree)
+    return jax.tree.map(lambda x: jnp.zeros_like(x, shape=(*batch_shape, *x.shape)), tree)
 
 
 def rand_normal_like_tree(key: Any, params: Params, std: float = 1.0, batch_shape: Tuple = ()):
@@ -39,7 +39,7 @@ def rand_normal_like_tree(key: Any, params: Params, std: float = 1.0, batch_shap
     treedef = jax.tree_util.tree_structure(params)
 
     all_keys = jax.random.split(key, num=num_vars)
-    noise = jax.tree_util.tree_map(
+    noise = jax.tree.map(
         lambda g, k: std * jax.random.normal(k, shape=(*batch_shape, *g.shape), dtype=g.dtype),
         params, jax.tree_util.tree_unflatten(treedef, all_keys))
 
@@ -55,7 +55,7 @@ def shuffle_env_state(key: Any, states: Params):
     num_envs = jax.tree_util.tree_leaves(states)[0].shape[0]
     indices  = jax.random.randint(key, (num_envs, ), 0, num_envs)
 
-    return jax.tree_util.tree_map(
+    return jax.tree.map(
         lambda x: x[indices], states
     )
 

@@ -1,0 +1,113 @@
+wandb_version: 1
+
+_wandb:
+  desc: null
+  value:
+    python_version: 3.12.3
+    cli_version: 0.21.3
+    is_jupyter_run: false
+    is_kaggle_kernel: false
+    start_time: 1758202267
+    t:
+      1:
+      - 12
+      - 35
+      - 45
+      2:
+      - 12
+      - 35
+      - 45
+      3:
+      - 2
+      - 3
+      - 4
+      - 13
+      - 16
+      - 37
+      - 42
+      - 61
+      4: 3.12.3
+      5: 0.21.3
+      10:
+      - 20
+      13: linux-x86_64
+    e:
+      nmxq66f72ilpizoy4zen1z9jvkgfrhsb:
+        os: Linux-5.4.250-4-velinux1u1-amd64-x86_64-with-glibc2.39
+        python: CPython 3.12.3
+        started_at: '2025-09-18T13:31:07.053024Z'
+        args:
+        - include=conf_experiment/ec_mjx.yaml
+        program: /vepfs-dev/shawn/EvolvingConnectivity_OfficialRelease/exp_launcher.py
+        code_path: exp_launcher.py
+        code_path_local: exp_launcher.py
+        git:
+          remote_url: git@github.com:meta-evolution/EvolvingConnectivity_OfficialRelease.git
+          commit: 001e5cf920cd9e7476d2ae3be1982e4aa4e9cd59
+        root: /vepfs-dev/shawn/EvolvingConnectivity_OfficialRelease
+        host: di-20250724142617-8xn5j
+        executable: /vepfs-dev/shawn/venv/py312/bin/python
+        cpu_count: 96
+        cpu_count_logical: 20
+        gpu_type: NVIDIA H20
+        gpu_count: 1
+        disk:
+          /:
+            total: '20957446144'
+            used: '16969965568'
+        memory:
+          total: '214748364800'
+        gpu_nvidia:
+        - name: NVIDIA H20
+          memory_total: '102625181696'
+          cuda_cores: 9984
+          architecture: Hopper
+          uuid: GPU-413f6f21-decd-3543-402c-9fd82c497b95
+        cuda_version: '12.6'
+        writer_id: nmxq66f72ilpizoy4zen1z9jvkgfrhsb
+project_name:
+  desc: null
+  value: E-SNN-humanoid
+run_name:
+  desc: null
+  value: EC 25309697 ConnSNN 21:31 09-18
+seed:
+  desc: null
+  value: 25309697
+task:
+  desc: null
+  value: humanoid
+task_conf:
+  desc: null
+  value: {}
+episode_conf:
+  desc: null
+  value:
+    max_episode_length: 1000
+    action_repeat: 1
+total_generations:
+  desc: null
+  value: 1000
+save_every:
+  desc: null
+  value: 50
+network_type:
+  desc: null
+  value: ConnSNN
+network_conf:
+  desc: null
+  value:
+    num_neurons: 256
+es_conf:
+  desc: null
+  value:
+    pop_size: 10240
+    eval_size: 128
+    lr: 0.1
+    weight_decay: 1.0e-06
+log_group:
+  desc: null
+  value: SNN 256
+save_model_path:
+  desc: null
+  value: models/E-SNN-humanoid/EC 25309697 ConnSNN 21:31 09-18/
